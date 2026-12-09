@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23304e40'/%3E%3Cpath d='M9 8v16m14-16v16M9 16h14' fill='none' stroke='%23f8f7ed' stroke-width='2'/%3E%3C/svg%3E">
+  <title>Privater Zugang · Hofarchiv</title>
+  <style>
+    *{box-sizing:border-box}html{font:16px/1.5 system-ui,sans-serif;background:#f8f7f1;color:#20392e}body{margin:0}
+    main{min-height:100svh;display:grid;place-items:center;padding:24px}.card{width:min(100%,440px);padding:clamp(24px,6vw,42px);border:1px solid #c8cfc0;border-radius:8px;background:#fffefa;box-shadow:0 12px 50px #3041240a}
+    .mark{display:grid;place-items:center;width:42px;height:42px;border-radius:6px;background:#304e40;color:#fff9e8;font:27px Georgia,serif}
+    h1{font:normal clamp(2.5rem,8vw,3.4rem)/1 Georgia,serif;letter-spacing:-.05em;margin:28px 0 8px}p{margin:0 0 22px;color:#59685c}
+    label{display:block;font-weight:600;margin-bottom:6px}input,button{font:inherit;width:100%;border-radius:4px;padding:11px 12px}
+    input{border:1px solid #94a192;background:#fff}button{border:0;background:#304e40;color:#fff;margin-top:12px;cursor:pointer;font-weight:600}
+    button:disabled{opacity:.68;cursor:progress}#status{margin:14px 0 0;font-size:.88rem}#status:empty{display:none}:focus-visible{outline:2px solid #926530;outline-offset:3px}
+  </style>
+</head>
+<body><main><section class="card"><span class="mark" aria-hidden="true">H</span><h1>Hofarchiv</h1><p>Privater Zugang zur 3D-Rekonstruktion.</p>
+  <form id="login"><label for="pw">Gemeinsames Passwort</label><input id="pw" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
+    <button id="submit">Hofarchiv öffnen</button><p id="status" role="status" aria-live="polite"></p></form>
+  <noscript>Bitte JavaScript aktivieren, um das Archiv zu entschlüsseln.</noscript>
+</section></main>
+<script>
+'use strict';
+const metadata = {"salt": "lIOm2vptQNITZBFKzHf5vQ==", "iv": "iRw8fJCoTLeQ5PP8", "iterations": 600000, "checkIV": "VuerU2z0bo8Be4TM", "check": "GDihtvCvNR//k2KbWI/rsLqi", "parts": ["166c1d2ce3fc-00.bin", "166c1d2ce3fc-01.bin", "166c1d2ce3fc-02.bin", "166c1d2ce3fc-03.bin", "166c1d2ce3fc-04.bin", "166c1d2ce3fc-05.bin", "166c1d2ce3fc-06.bin", "166c1d2ce3fc-07.bin", "166c1d2ce3fc-08.bin"]};
+const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const text = new TextDecoder();
+const encoder = new TextEncoder();
+const aad = encoder.encode('Hofarchiv v2');
+const linkKey = /^#(?:modell|quellen)~([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1];
+const form = document.getElementById('login');
+const statusText = document.getElementById('status');
+const submit = document.getElementById('submit');
+const field = document.getElementById('pw');
+if(!linkKey){
+  field.disabled=true;
+  submit.disabled=true;
+  statusText.textContent='Bitte öffne den vollständigen Freigabelink, einschließlich des Teils hinter dem #.';
+}
+function aes(iv){return {name:'AES-GCM',iv:bytes(iv),additionalData:aad}}
+async function readKey(password){
+  const material = await crypto.subtle.importKey('raw',encoder.encode(linkKey+'\0'+password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bytes(metadata.salt),iterations:metadata.iterations},material,{name:'AES-GCM',length:256},false,['decrypt']);
+}
+async function openArchive(key){
+  const blocks = await Promise.all(metadata.parts.map(async name=>{
+    const response = await fetch(name);
+    if(!response.ok)throw Error('download');
+    return response.arrayBuffer();
+  }));
+  const cipher = await new Blob(blocks).arrayBuffer();
+  const packed = await crypto.subtle.decrypt(aes(metadata.iv),key,cipher);
+  const buffer = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const headerSize = new DataView(buffer).getUint32(0);
+  const entries = JSON.parse(text.decode(new Uint8Array(buffer,4,headerSize)));
+  const files = Object.create(null), urls = Object.create(null);
+  for(const [name,type,offset,size] of entries){
+    files[name] = new Blob([new Uint8Array(buffer,4+headerSize+offset,size)],{type});
+    urls[name] = URL.createObjectURL(files[name]);
+  }
+  window.hofarchivDateien=urls;
+  function linkLiterals(source){
+    for(const [name,url] of Object.entries(urls)){
+      if(name.startsWith('assets/'))source=source.replaceAll(name,url);
+    }
+    return source;
+  }
+  const doc = new DOMParser().parseFromString(linkLiterals(await files['index.html'].text()),'text/html');
+  for(const anchor of doc.querySelectorAll('a[href="#modell"],a[href="#quellen"]')){
+    anchor.setAttribute('href',anchor.getAttribute('href')+'~'+linkKey);
+  }
+  const css = new CSSStyleSheet(); css.replaceSync(linkLiterals(await files['style.css'].text()));
+  const app = new Blob([linkLiterals(await files['hofarchiv.js'].text())],{type:'text/javascript'});
+  function loadScript(src){
+    return new Promise((resolve,reject)=>{
+      const s=document.createElement('script');s.src=src;s.onload=resolve;s.onerror=reject;document.head.append(s);
+    });
+  }
+  await loadScript(urls['vendor/three.min.js']);
+  document.title=doc.title;
+  document.adoptedStyleSheets=[css];
+  document.head.querySelector('style')?.remove();
+  document.head.append(doc.querySelector('link[rel="icon"]'));
+  document.body.replaceWith(document.adoptNode(doc.body));
+  try{await loadScript(URL.createObjectURL(app))}
+  catch{document.body.textContent='Die Rekonstruktion konnte nicht starten. Bitte lade die Seite erneut.'}
+}
+form.addEventListener('submit',async e=>{
+  e.preventDefault();if(submit.disabled)return;
+  submit.disabled=true;
+  try{
+    if(!window.crypto?.subtle||!window.DecompressionStream){statusText.textContent='Bitte öffne den HTTPS-Link in einem aktuellen Browser.';return}
+    statusText.textContent='Passwort wird geprüft …';
+    const key=await readKey(field.value.trim());
+    try{await crypto.subtle.decrypt(aes(metadata.checkIV),key,bytes(metadata.check))}
+    catch{statusText.textContent='Das Passwort stimmt nicht. Bitte versuche es erneut.';field.select();return}
+    field.value='';statusText.textContent='Das Hofarchiv wird geladen und entschlüsselt …';
+    await openArchive(key);
+  }catch{statusText.textContent='Das Archiv konnte nicht geöffnet werden. Prüfe die Verbindung und versuche es erneut.'}
+  finally{submit.disabled=false}
+});
+</script></body></html>
