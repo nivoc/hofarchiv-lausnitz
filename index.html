@@ -27,7 +27,9 @@ const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const text = new TextDecoder();
 const encoder = new TextEncoder();
 const aad = encoder.encode('Hofarchiv v2');
-const linkKey = /^#(?:modell|quellen)~([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1];
+function keyFromLink(){return /^#(?:modell|quellen)~([A-Za-z0-9_-]{32})$/.exec(location.hash)?.[1]}
+const linkKey = keyFromLink();
+window.addEventListener('hashchange',()=>{if(keyFromLink()!==linkKey)location.reload()});
 const form = document.getElementById('login');
 const statusText = document.getElementById('status');
 const submit = document.getElementById('submit');
